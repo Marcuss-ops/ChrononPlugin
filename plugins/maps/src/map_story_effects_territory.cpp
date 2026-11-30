@@ -155,9 +155,21 @@ void draw_area_glow(cv::Mat& frame, cv::Point center, double radius_pixels,
     cv::addWeighted(frame, 0.90, tint, 0.10, 0.0, tinted);
     tinted.copyTo(frame, fill_mask);
 
-    cv::Mat glow(frame.size(), CV_8UC3, cv::Scalar(0, 0, 0));
-    cv::circle(glow, center, r, kTerritoryGlow, cv::FILLED, cv::LINE_AA);
-    cv::GaussianBlur(glow, glow, {0, 0}, std::max(2.0, radius * 0.22));
+    // The halo is a low-frequency layer. Keep its Gaussian kernel bounded by
+    // rasterizing and blurring at a smaller size, then upsample it; crisp
+    // circles and labels below remain at full resolution.
+    const double sigma = std::max(2.0, radius * 0.22);
+    const double glow_scale = std::clamp(10.0 / sigma, 1.0 / 64.0, 1.0);
+    const cv::Size glow_size(std::max(1, cvRound(frame.cols * glow_scale)),
+                             std::max(1, cvRound(frame.rows * glow_scale)));
+    cv::Mat glow_small(glow_size, CV_8UC3, cv::Scalar(0, 0, 0));
+    const cv::Point glow_center(cvRound(center.x * glow_scale),
+                                cvRound(center.y * glow_scale));
+    cv::circle(glow_small, glow_center, std::max(1, cvRound(r * glow_scale)),
+               kTerritoryGlow, cv::FILLED, cv::LINE_AA);
+    cv::GaussianBlur(glow_small, glow_small, {0, 0}, sigma * glow_scale);
+    cv::Mat glow;
+    cv::resize(glow_small, glow, frame.size(), 0.0, 0.0, cv::INTER_LINEAR);
     cv::addWeighted(frame, 1.0, glow, 0.11, 0.0, frame);
     cv::circle(frame, center, r, kTerritoryGlowInner, 1, cv::LINE_AA);
     cv::circle(frame, center, 4, cv::Scalar(246, 249, 252), cv::FILLED, cv::LINE_AA);

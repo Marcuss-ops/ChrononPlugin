@@ -12,6 +12,7 @@
 #include <opencv2/core.hpp>
 
 #include <cmath>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -217,6 +218,18 @@ int main() {
         chrononplugin::maps::draw_area_glow(end, {160, 90}, 80.0, end_phase,
                                             "Firenze");
         CHECK(cv::norm(mid, end, cv::NORM_L1) > 0.0);
+    }
+
+    // A screen-sized area glow used to build a >2500-tap blur kernel at full
+    // HD resolution and stall for tens of seconds per frame. Keep the largest
+    // supported glow render bounded after the low-frequency downscale.
+    {
+        cv::Mat hd(1080, 1920, CV_8UC3, cv::Scalar(24, 26, 28));
+        const auto start = std::chrono::steady_clock::now();
+        chrononplugin::maps::draw_area_glow(hd, {960, 540}, 1920.0, 0.5,
+                                            "New York");
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        CHECK(elapsed < std::chrono::seconds(2));
     }
 
     // The paper-atlas treatment is a full-window composition: its folded
