@@ -111,8 +111,15 @@ void draw_holographic_postfx(cv::Mat& frame,
                              const std::string& label, bool show_text = true);
 void draw_light_beam_drop(cv::Mat& frame, cv::Point center, double progress,
                           const std::string& label);
+/// `activation`, when provided, carries one reveal progress in [0,1] per node
+/// (the per-pin spoken schedule). Nodes then appear on their own timing instead
+/// of the uniform progress stagger; a node at 0 is not drawn yet.
+// `colors`, when present, carries each node's declared accent; a null or
+// short-lived vector keeps the composition's certified palette.
 void draw_city_network(cv::Mat& frame, const std::vector<cv::Point>& nodes,
-                       const std::vector<std::string>& labels, double progress);
+                       const std::vector<std::string>& labels, double progress,
+                       const std::vector<double>* activation = nullptr,
+                       const std::vector<cv::Scalar>* colors = nullptr);
 void draw_territory_extrusion(cv::Mat& frame,
                               const std::vector<GeoPolygon>& polygons,
                               std::pair<double, double> camera_anchor,

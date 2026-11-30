@@ -25,6 +25,32 @@
 
 namespace chrononplugin::maps::map_plate_detail {
 
+/// Parses the planner's declared pin accent, a #RRGGBB hex value, into its
+/// channels. Anything else is refused by name: a pin the renderer cannot color
+/// as requested must not be drawn in a color nobody asked for.
+[[nodiscard]] bool parse_hex_rgb(const std::string& value, int& r, int& g,
+                                 int& b) {
+    if (value.size() != 7 || value.front() != '#') return false;
+    const auto hex = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        return -1;
+    };
+    const int hi = hex(value[1]);
+    const int lo = hex(value[2]);
+    const int hi2 = hex(value[3]);
+    const int lo2 = hex(value[4]);
+    const int hi3 = hex(value[5]);
+    const int lo3 = hex(value[6]);
+    if (hi < 0 || lo < 0 || hi2 < 0 || lo2 < 0 || hi3 < 0 || lo3 < 0)
+        return false;
+    r = hi * 16 + lo;
+    g = hi2 * 16 + lo2;
+    b = hi3 * 16 + lo3;
+    return true;
+}
+
 std::string normalized_place(std::string value) {
     std::string out;
     out.reserve(value.size());
@@ -161,8 +187,23 @@ bool normalize_pins(const nlohmann::json& raw_pins, std::vector<Pin>& pins,
         }
         pin.lat = raw.at("latitude").get<double>();
         pin.lon = raw.at("longitude").get<double>();
+        pin.id = raw.value("id", "");
+        if (raw.contains("color") && !raw.at("color").is_null()) {
+            const std::string color = raw.at("color").get<std::string>();
+            int r = 0, g = 0, b = 0;
+            if (!parse_hex_rgb(color, r, g, b)) {
+                error = "pin '" + pin.id +
+                        "' color must be a #RRGGBB hex value, got '" + color +
+                        "'";
+                return false;
+            }
+            pin.has_color = true;
+            pin.color_r = r;
+            pin.color_g = g;
+            pin.color_b = b;
+        }
         const std::string label = raw.value("label", "");
-        pin.text = label.empty() ? raw.value("id", "") : label;
+        pin.text = label.empty() ? pin.id : label;
         if (pin.text.empty() && !allow_unlabelled) {
             error = "every pin requires a label or id";
             return false;
@@ -181,6 +222,86 @@ bool normalize_pins(const nlohmann::json& raw_pins, std::vector<Pin>& pins,
         error = "map group exceeds the five-stop route budget; the planner must "
                 "split it (the renderer never silently drops a grounded place)";
         return false;
+    }
+    return true;
+}
+
+/// Structural validation of the per-pin spoken timing block. The producer sends
+/// {id, start_s, duration_s} per grounded place (PipelineGen
+/// MapPinTimingPayload); anything else is refused by name.
+[[nodiscard]] bool validate_pin_timing(const nlohmann::json& payload,
+                                       std::string& error) {
+    const auto it = payload.find("pin_timing");
+    if (it == payload.end() || it->is_null()) {
+        return true;
+    }
+    if (!it->is_array()) {
+        error = "pin_timing must be an array";
+        return false;
+    }
+    std::set<std::string> seen;
+    for (const auto& entry : *it) {
+        if (!entry.is_object()) {
+            error = "every pin_timing entry must be an object";
+            return false;
+        }
+        for (auto field = entry.begin(); field != entry.end(); ++field) {
+            if (field.key() != "id" && field.key() != "start_s" &&
+                field.key() != "duration_s") {
+                error = "unsupported pin_timing field: " + field.key();
+                return false;
+            }
+        }
+        if (!entry.contains("id") || !entry.at("id").is_string() ||
+            entry.at("id").get<std::string>().empty()) {
+            error = "every pin_timing entry requires a non-empty id";
+            return false;
+        }
+        if (!seen.insert(entry.at("id").get<std::string>()).second) {
+            error = "pin_timing repeats pin " + entry.at("id").get<std::string>();
+            return false;
+        }
+        for (const char* key : {"start_s", "duration_s"}) {
+            if (!entry.contains(key) || !entry.at(key).is_number() ||
+                !std::isfinite(entry.at(key).get<double>()) ||
+                entry.at(key).get<double>() < 0.0) {
+                error = std::string("pin_timing.") + key +
+                        " must be a finite non-negative number";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// Projects the validated timing block onto the normalized pins. Called after
+/// normalize_pins, so a schedule for a place the renderer will not draw (a
+/// duplicate coordinate, or an unknown id) is refused instead of silently
+/// ignored.
+[[nodiscard]] bool apply_pin_timing(const nlohmann::json& payload,
+                                    std::vector<Pin>& pins, std::string& error) {
+    const auto it = payload.find("pin_timing");
+    if (it == payload.end() || it->is_null() || it->empty()) {
+        return true;
+    }
+    for (const auto& entry : *it) {
+        const std::string id = entry.at("id").get<std::string>();
+        bool matched = false;
+        for (auto& pin : pins) {
+            if (pin.id != id && pin.text != id) {
+                continue;
+            }
+            pin.timing_start_us = static_cast<std::int64_t>(
+                std::llround(entry.at("start_s").get<double>() * 1'000'000.0));
+            pin.timing_duration_us = static_cast<std::int64_t>(
+                std::llround(entry.at("duration_s").get<double>() * 1'000'000.0));
+            matched = true;
+            break;
+        }
+        if (!matched) {
+            error = "pin_timing references a place the renderer does not draw: " + id;
+            return false;
+        }
     }
     return true;
 }
@@ -232,15 +353,15 @@ bool normalize_pins(const nlohmann::json& raw_pins, std::vector<Pin>& pins,
     return true;
 }
 
-/// Pin-level fields follow the same rule as the payload: only the grounded
-/// place identity is known. Per-pin presentation (accent color, cards,
-/// subtitles) belongs to composed presentations that are not ported, so it is
-/// refused by name — the renderer never silently ignores a field it does not
-/// draw.
+/// Pin-level fields follow the same rule as the payload: only the fields the
+/// renderer actually draws are known. `color` joined the set when the accent
+/// port landed: the base flyover and the city-network node now paint the
+/// declared accent. Cards and subtitles stay refused by name — the renderer
+/// never silently ignores a field it does not draw.
 [[nodiscard]] bool known_pin_keys(const nlohmann::json& payload,
                                   std::string& error) {
     static const std::set<std::string> kKnownPinKeys = {
-        "id", "label", "latitude", "longitude",
+        "id", "label", "latitude", "longitude", "color",
     };
     const auto& pins = payload.find("pins");
     if (pins == payload.end()) {
@@ -350,10 +471,7 @@ bool normalize_pins(const nlohmann::json& raw_pins, std::vector<Pin>& pins,
             return false;
         }
     }
-    const auto& pin_timing = payload.find("pin_timing");
-    if (pin_timing != payload.end() && !pin_timing->is_null() &&
-        !pin_timing->empty()) {
-        error = "per-pin spoken timing schedules are not ported natively yet";
+    if (!validate_pin_timing(payload, error)) {
         return false;
     }
     if (payload.contains("route_timing")) {

@@ -47,6 +47,21 @@ struct Pin {
     std::string text;
     double lat = 0.0;
     double lon = 0.0;
+    // Grounded identity, used to match a per-pin spoken timing entry. Empty
+    // when the payload carries no id (the label is then the identity).
+    std::string id;
+    // Per-pin spoken activation window, in clip-relative microseconds. A
+    // negative start means "no explicit window": the pin is drawn from the
+    // first frame, exactly as before the port.
+    std::int64_t timing_start_us = -1;
+    std::int64_t timing_duration_us = 0;
+    // Declared accent color (#RRGGBB from the planner) already converted to the
+    // renderer's BGR order. Absent keeps the certified white, so a plan that
+    // carries no accent renders exactly as it did before the port.
+    bool has_color = false;
+    int color_b = 255;
+    int color_g = 255;
+    int color_r = 255;
 };
 
 struct PlaceViewport {
@@ -71,6 +86,19 @@ void draw_named_place_fill(cv::Mat& frame, const std::vector<GeoPolygon>& polygo
 /// above the five-stop route budget.
 bool normalize_pins(const nlohmann::json& raw_pins, std::vector<Pin>& pins,
                     std::string& error, bool allow_unlabelled = false);
+
+/// Structural validation of the per-pin spoken timing block: an array of
+/// {id, start_s, duration_s} with finite non-negative times and no unknown
+/// key. Ids are matched against the normalized pins by apply_pin_timing.
+[[nodiscard]] bool validate_pin_timing(const nlohmann::json& payload,
+                                       std::string& error);
+
+/// Projects the validated timing block onto the normalized pins. A pin with no
+/// entry keeps timing_start_us = -1 (drawn from the first frame). An entry that
+/// names a pin the renderer will not draw is refused: the renderer never
+/// accepts a schedule it cannot honour.
+[[nodiscard]] bool apply_pin_timing(const nlohmann::json& payload,
+                                    std::vector<Pin>& pins, std::string& error);
 
 [[nodiscard]] const char* catalog_dir();
 

@@ -138,16 +138,16 @@ int main() {
     CHECK(refused.status == MapPlateStatus::kNotImplemented);
     CHECK(!refused.error.empty());
 
-    // Pin-level fields follow the same rule: per-pin presentation belongs to
-    // composed presentations that are not ported, so it is refused by name —
-    // never silently dropped from the wire.
+    // Pin-level fields follow the same rule: `color` is drawn (accent port), so
+    // the fields still outside the native subset — the per-pin card and
+    // subtitle — are refused by name, never silently dropped from the wire.
     const std::string extras_pin_payload =
         "{\"width\":64,\"height\":36,\"pins\":["
         "{\"id\":\"a\",\"label\":\"A\",\"latitude\":41.9,\"longitude\":12.5,"
-        "\"color\":\"#FF3B30\"}]}";
+        "\"card\":\"extra\"}]}";
     const auto refused_pin = render_map_plate(request_for(extras_pin_payload));
     CHECK(refused_pin.status == MapPlateStatus::kNotImplemented);
-    CHECK(refused_pin.error.find("color") != std::string::npos);
+    CHECK(refused_pin.error.find("card") != std::string::npos);
 
     // Unknown map compositions are refused; route_line is now natively ported.
     CHECK(render_map_plate(request_for(single_pin_with("\"map_animation\":\"3d_orbit\"")))
@@ -161,8 +161,20 @@ int main() {
     CHECK(render_map_plate(request_for(single_pin_with(
               "\"relief_overlay\":\"made_up_style\"")))
               .status == MapPlateStatus::kNotImplemented);
+    // Per-pin spoken timing is ported: a schedule in the certified shape is
+    // accepted, a schedule for a place the renderer does not draw is refused,
+    // and the legacy start_us/end_us shape is refused by name.
+    CHECK(render_map_plate(request_for(single_pin_with(
+              "\"pin_timing\":[{\"id\":\"a\",\"start_s\":0.0,\"duration_s\":0.5}]")))
+              .status == MapPlateStatus::kOk);
+    CHECK(render_map_plate(request_for(
+                              single_pin_with("\"pin_timing\":[{\"id\":\"missing\",\"start_s\":0.0,\"duration_s\":0.5}]")))
+              .status == MapPlateStatus::kInvalidRequest);
     CHECK(render_map_plate(request_for(
                               single_pin_with("\"pin_timing\":[{\"start_us\":0,\"end_us\":1}]")))
+              .status == MapPlateStatus::kNotImplemented);
+    CHECK(render_map_plate(request_for(
+                              single_pin_with("\"pin_timing\":[{\"id\":\"a\",\"start_s\":-1.0,\"duration_s\":0.5}]")))
               .status == MapPlateStatus::kNotImplemented);
     CHECK(render_map_plate(request_for(single_pin_with("\"basemap\":\"esri_light\"")))
               .status == MapPlateStatus::kNotImplemented);
@@ -544,6 +556,42 @@ int main() {
         std::remove("/tmp/map_plate_render_test_out.mp4");
         std::remove("/tmp/map_plate_render_test_out.telemetry.json");
         std::remove(tactical_geojson.c_str());
+    }
+
+    // The planner's declared pin accent is drawn, not ignored, and an accent
+    // the renderer cannot parse is refused by name instead of silently falling
+    // back to a color nobody asked for.
+    {
+        const std::string bad_accent =
+            "{\"width\":64,\"height\":36,\"fps_num\":30,\"fps_den\":1,"
+            "\"duration_us\":66667,"
+            "\"pins\":[{\"id\":\"a\",\"label\":\"A\",\"latitude\":41.9,"
+            "\"longitude\":12.5,\"color\":\"#GG0000\"}]}";
+        CHECK(render_map_plate(request_for(bad_accent)).status ==
+              MapPlateStatus::kInvalidRequest);
+
+        const std::string red_accent =
+            "{\"width\":64,\"height\":36,\"fps_num\":30,\"fps_den\":1,"
+            "\"duration_us\":66667,"
+            "\"pins\":[{\"id\":\"a\",\"label\":\"A\",\"latitude\":41.9,"
+            "\"longitude\":12.5,\"color\":\"#FF0000\"}]}";
+        auto request = request_for(red_accent);
+        CHECK(render_map_plate(request).status == MapPlateStatus::kOk);
+        std::vector<unsigned char> pixels;
+        if (extract_rgb_frame(request.output_video, 0, 64, 36, pixels)) {
+            int red_pixels = 0;
+            for (std::size_t i = 0; i + 2 < pixels.size(); i += 3) {
+                if (pixels[i] > 140 && pixels[i + 1] < 90 && pixels[i + 2] < 90)
+                    ++red_pixels;
+            }
+            // The label is the only text in the frame: if the accent were
+            // ignored it would be drawn in the certified white.
+            CHECK(red_pixels > 0);
+        } else {
+            CHECK(false);
+        }
+        std::remove(request.output_video.c_str());
+        std::remove(request.summary_output.c_str());
     }
 
     if (g_failures != 0) {

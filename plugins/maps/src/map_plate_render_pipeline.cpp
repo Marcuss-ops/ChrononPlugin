@@ -170,6 +170,12 @@ MapPlateRenderResult render_map_plate(const MapPlateRequest& request) {
         pins.push_back(Pin{"", place_viewport.anchor.first,
                            place_viewport.anchor.second});
     }
+    // Per-pin spoken activation windows ride the payload onto the drawn pins
+    // after normalization, so a schedule for a place that was deduped away is
+    // refused instead of silently dropped.
+    if (!apply_pin_timing(payload, pins, error)) {
+        return {MapPlateStatus::kInvalidRequest, error};
+    }
     if (!show_text) {
         for (auto& pin : pins) pin.text.clear();
     }

@@ -268,25 +268,43 @@ void draw_light_beam_drop(cv::Mat& frame, cv::Point center, double progress,
 }
 
 void draw_city_network(cv::Mat& frame, const std::vector<cv::Point>& nodes,
-                       const std::vector<std::string>& labels, double progress) {
+                       const std::vector<std::string>& labels, double progress,
+                       const std::vector<double>* activation,
+                       const std::vector<cv::Scalar>* colors) {
     if (nodes.empty()) return;
     progress = std::clamp(progress, 0.0, 1.0);
     const double scale = frame.rows / 1080.0;
+    const bool scheduled = activation != nullptr &&
+        activation->size() == nodes.size();
+    const bool colored = colors != nullptr && colors->size() == nodes.size();
     for (std::size_t i = 1; i < nodes.size(); ++i) {
-        const double local = std::clamp(progress * (nodes.size() - 1) - (i - 1), 0.0, 1.0);
+        // Scheduled nodes reveal on their own spoken window; otherwise the
+        // uniform progress stagger applies (the pre-port behaviour).
+        const double local = scheduled
+            ? std::clamp((*activation)[i], 0.0, 1.0)
+            : std::clamp(progress * (nodes.size() - 1) - (i - 1), 0.0, 1.0);
         if (local <= 0.0) continue;
         const cv::Point end(cvRound(nodes[0].x + (nodes[i].x - nodes[0].x) * local),
                             cvRound(nodes[0].y + (nodes[i].y - nodes[0].y) * local));
         cv::line(frame, nodes[0], end, cv::Scalar(211, 225, 235),
                  std::max(1, cvRound(2.0 * scale)), cv::LINE_AA);
         cv::circle(frame, end, std::max(3, cvRound(5.0 * scale)),
-                   cv::Scalar(240, 246, 250), cv::FILLED, cv::LINE_AA);
-        if (local > 0.82 && i < labels.size())
-            draw_location_tag(frame, end, labels[i], (local - 0.82) / 0.18);
+                   colored ? (*colors)[i] : cv::Scalar(240, 246, 250),
+                   cv::FILLED, cv::LINE_AA);
+        if (i < labels.size()) {
+            if (scheduled)
+                draw_location_tag(frame, end, labels[i], local);
+            else if (local > 0.82)
+                draw_location_tag(frame, end, labels[i], (local - 0.82) / 0.18);
+        }
     }
     cv::circle(frame, nodes[0], std::max(5, cvRound(8.0 * scale)),
-               cv::Scalar(250, 252, 253), cv::FILLED, cv::LINE_AA);
-    if (!labels.empty()) draw_location_tag(frame, nodes[0], labels[0], progress);
+               colored ? (*colors)[0] : cv::Scalar(250, 252, 253),
+               cv::FILLED, cv::LINE_AA);
+    if (!labels.empty())
+        draw_location_tag(frame, nodes[0], labels[0],
+                          scheduled ? std::clamp((*activation)[0], 0.0, 1.0)
+                                    : progress);
 }
 
 void draw_territory_extrusion(cv::Mat& frame,

@@ -20,6 +20,29 @@
 
 namespace chrononplugin::maps::map_plate_detail {
 
+namespace {
+
+// Per-pin spoken activation: 0 before the place's spoken start, a short fade
+// after it, 1 for the rest of the clip. A pin without an explicit window is
+// active from the first frame, which is the pre-port behaviour. The port
+// deliberately does NOT move the camera per pin: the camera envelope stays the
+// one the planner grounded (fit or dive), so the picture is identical when no
+// schedule is sent.
+constexpr double kPinActivationFadeUS = 250'000.0;
+
+double pin_activation(const Pin& pin, double time_us) {
+    if (pin.timing_start_us < 0) {
+        return 1.0;
+    }
+    const double start = static_cast<double>(pin.timing_start_us);
+    if (time_us < start) {
+        return 0.0;
+    }
+    return std::clamp((time_us - start) / kPinActivationFadeUS, 0.0, 1.0);
+}
+
+}  // namespace
+
 cv::Mat render_plate_frame(const MapPlateScene& scene, std::int64_t frame_index,
                            double zoom, PlateComposeStats& stats,
                            FrameTimings& timings,
@@ -182,17 +205,32 @@ cv::Mat render_plate_frame(const MapPlateScene& scene, std::int64_t frame_index,
             scene.anchor, zoom, scene.output_width, scene.output_height);
         draw_light_beam_drop(frame, {x, y}, story_progress, pins.front().text);
     } else if (scene.map_animation == "city_network_expansion") {
+        const double time_us = static_cast<double>(f) * 1e6 * scene.fps_den /
+                               scene.fps_num;
         std::vector<cv::Point> nodes;
         std::vector<std::string> labels;
+        std::vector<double> activation;
+        std::vector<cv::Scalar> accents;
+        bool any_accent = false;
+        for (const Pin& pin : pins) any_accent = any_accent || pin.has_color;
         nodes.reserve(pins.size());
         labels.reserve(pins.size());
+        activation.reserve(pins.size());
+        accents.reserve(pins.size());
         for (const Pin& pin : pins) {
             const auto [x, y] = geo_to_screen(pin.lat, pin.lon, scene.anchor,
                 zoom, scene.output_width, scene.output_height);
             nodes.emplace_back(x, y);
             labels.push_back(pin.text);
+            activation.push_back(pin_activation(pin, time_us));
+            // A node keeps the composition's certified palette unless the pin
+            // declares an accent; then the declared color wins.
+            accents.push_back(pin.has_color
+                ? cv::Scalar(pin.color_b, pin.color_g, pin.color_r)
+                : cv::Scalar(240, 246, 250));
         }
-        draw_city_network(frame, nodes, labels, story_progress);
+        draw_city_network(frame, nodes, labels, story_progress, &activation,
+                          any_accent ? &accents : nullptr);
     } else if (scene.map_animation == "territory_extrusion") {
         draw_territory_extrusion(frame, scene.territory_polygons, scene.anchor,
             zoom, story_progress, pins.front().text);
@@ -293,13 +331,27 @@ cv::Mat render_plate_frame(const MapPlateScene& scene, std::int64_t frame_index,
         draw_data_choropleth(frame, scene.country_features, scene.anchor, zoom,
                              story_progress, spec);
     } else {
+        // Base flyover: each place's label appears at its spoken start. A pin
+        // without a spoken window is drawn from the first frame, so a plan
+        // that sends no schedule renders exactly as before the port.
+        const double time_us = static_cast<double>(f) * 1e6 * scene.fps_den /
+                               scene.fps_num;
         for (const Pin& pin : pins) {
+            if (pin_activation(pin, time_us) <= 0.0) {
+                continue;
+            }
             const auto [x, y] = geo_to_screen(pin.lat, pin.lon, scene.anchor,
                                               zoom, scene.output_width,
                                               scene.output_height);
+            // The planner's declared accent is honoured here: the label is
+            // drawn in the pin's own color instead of a fixed white. A pin
+            // without a declared accent keeps the certified white.
+            const cv::Scalar accent = pin.has_color
+                ? cv::Scalar(pin.color_b, pin.color_g, pin.color_r)
+                : cv::Scalar(255, 255, 255);
             draw_camera_aligned_label(frame, {static_cast<double>(x),
                                               static_cast<double>(y)},
-                                      pin.text, {255, 255, 255});
+                                      pin.text, accent);
         }
     }
     const bool animation_fills_place =
