@@ -305,13 +305,20 @@ MapPlateRenderResult render_map_plate(const MapPlateRequest& request) {
                 frame_zooms,
                 request.output_width, request.output_height);
         }		if (!self_contained_map && (!esri_tile_basemap || style_morph)) {
-			// ELIM-05: opt-in persistent tile cache. Empty/unset env keeps the
-			// historical per-render behaviour; the directory is bounded and the
-			// tiles are content-addressed by source geometry.
+			// Persistent vector tiles are content-addressed by source geometry,
+			// zoom and tile coordinates. Keep them bounded and enabled by default;
+			// operators can opt out explicitly with CHRONON_MAP_TILE_CACHE_DIR=off.
 			chrononplugin::maps::DiskCacheOptions disk;
-			if (const char* cache_dir = std::getenv("CHRONON_MAP_TILE_CACHE_DIR");
-				cache_dir != nullptr && *cache_dir != '\0') {
-				disk.dir = cache_dir;
+			disk.max_bytes = 512ull * 1024 * 1024;
+			if (const char* cache_dir = std::getenv("CHRONON_MAP_TILE_CACHE_DIR"); cache_dir != nullptr) {
+				if (std::string(cache_dir) != "off" && *cache_dir != '\0') {
+					disk.dir = cache_dir;
+				}
+			} else if (const char* xdg_cache = std::getenv("XDG_CACHE_HOME");
+			           xdg_cache != nullptr && *xdg_cache != '\0') {
+				disk.dir = (std::filesystem::path(xdg_cache) / "chrononplugin/maps/vector-tiles").string();
+			} else if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
+				disk.dir = (std::filesystem::path(home) / ".cache/chrononplugin/maps/vector-tiles").string();
 			}
 			raster = std::make_unique<VectorPlateRaster>(VectorMapSources{countries, admin2}, disk);
 		}
